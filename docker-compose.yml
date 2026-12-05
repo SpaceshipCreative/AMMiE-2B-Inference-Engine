@@ -1,0 +1,37 @@
+services:
+  ammie-decision:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      args:
+        CUDA_ARCH_LIST: ${CUDA_ARCH_LIST:-12.0;12.0+ptx}
+    image: ${ENGINE_IMAGE:-ammie-2b-engine:cu130}
+    container_name: custom-glide-decision
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:${PORT:-8001}:8001"
+      - "${BIND_HOST:-127.0.0.1}:${PORT:-8001}:8001"
+    volumes:
+      - ${MODEL_PATH:-/opt/models/fastino/GLiDE-2B-hindsight-v4}:/model:ro
+    environment:
+      - GLIDE_MODEL=/model
+      - GLIDE_MODEL_NAME=${GLIDE_MODEL_NAME:-glide-2b}
+      - GLIDE_FAST_KERNELS=${GLIDE_FAST_KERNELS:-1}
+      - GLIDE_FAST_ARCH=${GLIDE_FAST_ARCH:-auto}
+      - GLIDE_MAX_BATCH=${GLIDE_MAX_BATCH:-16}
+      - GLIDE_TOKEN_BUDGET=${GLIDE_TOKEN_BUDGET:-16384}
+      - CUDA_MEMORY_FRACTION=${CUDA_MEMORY_FRACTION:-0.10}
+      - PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
+    healthcheck:
+      test: ["CMD-SHELL", "python3 -c \"import urllib.request; urllib.request.urlopen('http://127.0.0.1:8001/health', timeout=5)\""]
+      interval: 15s
+      timeout: 5s
+      retries: 20
+      start_period: 60s
