@@ -1,12 +1,12 @@
 # AMMiE-2B Inference Engine (`FastGlide`)
 
-Custom Triton and CUDA inference engine and serving container (`ammie-2b`) for **`AMMiE-2B`** (built on `fastino/GLiDE-2B`'s bidirectional Qwen3.5 hybrid backbone). Supports **BF16**, **FP8 (W8A8)**, and **NVFP4 QAD (W4A4)** checkpoints out of the box, delivering up to **`147.1K tok/s`** batched prefill and **`3.62 ms`** single-request latency on Blackwell (`sm_120`).
+Custom Triton and CUDA inference engine and serving container (`ammie-2b-inference-engine`) for **`AMMiE-2B`** (built on `fastino/GLiDE-2B`'s bidirectional Qwen3.5 hybrid backbone). Supports **BF16**, **FP8 (W8A8)**, and **NVFP4 QAD (W4A4)** checkpoints out of the box, delivering up to **`147.1K tok/s`** batched prefill and **`3.62 ms`** single-request latency on Blackwell (`sm_120`).
 
 ---
 
 ## Quantization Formats & Paths
 
-The `ammie-2b` serving container ships with built-in routing for three quantization tiers via `AMMIE_QUANT` (`bf16`, `fp8`, or `nvfp4-qad`):
+The `ammie-2b-inference-engine` serving container ships with built-in routing for three quantization tiers via `AMMIE_QUANT` (`bf16`, `fp8`, or `nvfp4-qad`):
 
 | `AMMIE_QUANT` | Default Container Path | Disk Size | Supported GPUs | Peak Throughput (`sm_120`) | `B=1, T=256` Latency | Val Accuracy / McNemar `p` vs BF16 |
 | :--- | :--- | :---: | :--- | :---: | :---: | :---: |
@@ -14,8 +14,8 @@ The `ammie-2b` serving container ships with built-in routing for three quantizat
 | **`fp8`** | `/models/AMMiE-2B-FP8` | `2.28 GiB` `(-35.0%)` | Ada `sm_89+`, Hopper `sm_90`, Blackwell `sm_100/120/121` | **`111.5K tok/s`** (`1.54x`) | **`4.22 ms`** | **`95.38%`** (`p=0.511`, lossless) |
 | **`nvfp4-qad`** | `/models/AMMiE-2B-NVFP4-QAD` | `1.89 GiB` `(-46.1%)` | Blackwell `sm_100/120/121` | **`147.1K tok/s`** (`2.06x`) | **`3.62 ms`** | **`95.16%`** (`p=0.107`, `ECE 3.21%`) |
 
-* **FP8 (`ammie-2b` with `AMMIE_QUANT=fp8`)** is recommended for Ada/Hopper/Blackwell deployments that want lossless BF16 parity with `1.5x` speedup and `1.23 GiB` lower weight VRAM.
-* **NVFP4 QAD (`ammie-2b` with `AMMIE_QUANT=nvfp4-qad`)** is recommended for Blackwell deployments targeting maximum throughput (`2.0x+` over BF16) and minimum footprint (`1.89 GiB` on disk).
+* **FP8 (`AMMIE_QUANT=fp8`)** is recommended for Ada/Hopper/Blackwell deployments that want lossless BF16 parity with `1.5x` speedup and `1.23 GiB` lower weight VRAM.
+* **NVFP4 QAD (`AMMIE_QUANT=nvfp4-qad`)** is recommended for Blackwell deployments targeting maximum throughput (`2.0x+` over BF16) and minimum footprint (`1.89 GiB` on disk).
 
 ---
 
@@ -104,16 +104,16 @@ curl -sf http://127.0.0.1:8001/health
 
 ```bash
 # Blackwell (sm_120) - default CUDA_ARCH_LIST="12.0;12.0+ptx"
-docker build -t ammie-2b:cu130 .
+docker build -t ammie-2b-inference-engine:cu130 .
 
 # Ada (sm_89)
-docker build --build-arg CUDA_ARCH_LIST="8.9;8.9+ptx" -t ammie-2b:cu130 .
+docker build --build-arg CUDA_ARCH_LIST="8.9;8.9+ptx" -t ammie-2b-inference-engine:cu130 .
 
 # Ampere (sm_86)
-docker build --build-arg CUDA_ARCH_LIST="8.6;8.6+ptx" -t ammie-2b:cu130 .
+docker build --build-arg CUDA_ARCH_LIST="8.6;8.6+ptx" -t ammie-2b-inference-engine:cu130 .
 
-# Run container named ammie-2b with all quant paths available under /models
-docker run -d --name ammie-2b --restart unless-stopped --gpus all \
+# Run container named ammie-2b-inference-engine with all quant paths available under /models
+docker run -d --name ammie-2b-inference-engine --restart unless-stopped --gpus all \
   -p 127.0.0.1:8001:8001 \
   -v /opt/models/SpaceshipCreative:/models:ro \
   -e AMMIE_QUANT=fp8 \
@@ -126,7 +126,7 @@ docker run -d --name ammie-2b --restart unless-stopped --gpus all \
   -e GLIDE_MAX_BATCH=16 \
   -e GLIDE_TOKEN_BUDGET=16384 \
   -e CUDA_MEMORY_FRACTION=0.10 \
-  ammie-2b:cu130
+  ammie-2b-inference-engine:cu130
 ```
 
 ### 3. Bare-Metal Python Usage

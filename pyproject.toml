@@ -3,7 +3,7 @@ requires = ["setuptools>=68"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "ammie-2b-engine"
+name = "ammie-2b-inference-engine"
 version = "0.2.0"
 description = "Custom Triton and CUDA inference engine for AMMiE-2B across BF16, FP8, and NVFP4 QAD"
 readme = "README.md"

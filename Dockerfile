@@ -1,6 +1,6 @@
 FROM vllm/vllm-openai:v0.32.0
 
-LABEL org.opencontainers.image.title="AMMiE-2B"
+LABEL org.opencontainers.image.title="AMMiE-2B-Inference-Engine"
 LABEL org.opencontainers.image.description="FastGlide custom Triton and CUDA serving container for AMMiE-2B (BF16, FP8, and NVFP4 QAD)"
 LABEL org.opencontainers.image.source="https://github.com/SpaceshipCreative/AMMiE-2B-Inference-Engine"
 

@@ -1,12 +1,12 @@
 services:
-  ammie-2b:
+  ammie-2b-inference-engine:
     build:
       context: .
       dockerfile: Dockerfile
       args:
         CUDA_ARCH_LIST: ${CUDA_ARCH_LIST:-12.0;12.0+ptx}
-    image: ${AMMIE_IMAGE:-ammie-2b:cu130}
-    container_name: ammie-2b
+    image: ${ENGINE_IMAGE:-ammie-2b-inference-engine:cu130}
+    container_name: ammie-2b-inference-engine
     restart: unless-stopped
     ports:
       - "127.0.0.1:${PORT:-8001}:8001"
