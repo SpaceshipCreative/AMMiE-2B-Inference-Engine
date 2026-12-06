@@ -1,53 +1,76 @@
 # AMMiE-2B Inference Engine (`FastGlide`)
 
-Custom native-BF16 Triton kernel & inference engine for serving **`AMMiE-2B`** (`GLiDE-2B-hindsight-v4`, built on `fastino/GLiDE-2B`'s bidirectional Qwen3.5 hybrid backbone) at **up to 7.23× faster latency on Blackwell (`sm_120`)** and **up to 5.16× (`nsys`) / 3.42× (wall) on Ampere (`sm_86`)** — with **zero weight quantization** and **0.0-pt accuracy delta** verified across all 4 Hindsight decision evaluation batteries.
+Custom Triton and CUDA inference engine and serving container (`ammie-2b`) for **`AMMiE-2B`** (built on `fastino/GLiDE-2B`'s bidirectional Qwen3.5 hybrid backbone). Supports **BF16**, **FP8 (W8A8)**, and **NVFP4 QAD (W4A4)** checkpoints out of the box, delivering up to **`147.1K tok/s`** batched prefill and **`3.62 ms`** single-request latency on Blackwell (`sm_120`).
 
 ---
 
-## Performance Uplift (Native BF16 Weights — Zero Quantization)
+## Quantization Formats & Paths
 
-All 13 optimizations (`fast_glide/`) operate strictly on unmodified native BF16 weights and auto-select empirically measured `sm_86` (Ampere) or `sm_120` (Blackwell) tiling and CUDA Graph ceilings at runtime:
+The `ammie-2b` serving container ships with built-in routing for three quantization tiers via `AMMIE_QUANT` (`bf16`, `fp8`, or `nvfp4-qad`):
 
-| Workload | Ampere RTX 3090 (`sm_86`) Eager → FastGlide | **Ampere Uplift** | Blackwell RTX PRO 6000 (`sm_120`) Eager → FastGlide | **Blackwell Uplift** |
+| `AMMIE_QUANT` | Default Container Path | Disk Size | Supported GPUs | Peak Throughput (`sm_120`) | `B=1, T=256` Latency | Val Accuracy / McNemar `p` vs BF16 |
+| :--- | :--- | :---: | :--- | :---: | :---: | :---: |
+| **`bf16`** *(default)* | `/models/AMMiE-2B` | `3.51 GiB` | Ampere `sm_86+`, Ada, Hopper, Blackwell | `73.3K tok/s` | `5.51 ms` | `95.47%` (reference) |
+| **`fp8`** | `/models/AMMiE-2B-FP8` | `2.28 GiB` `(-35.0%)` | Ada `sm_89+`, Hopper `sm_90`, Blackwell `sm_100/120/121` | **`111.5K tok/s`** (`1.54x`) | **`4.22 ms`** | **`95.38%`** (`p=0.511`, lossless) |
+| **`nvfp4-qad`** | `/models/AMMiE-2B-NVFP4-QAD` | `1.89 GiB` `(-46.1%)` | Blackwell `sm_100/120/121` | **`147.1K tok/s`** (`2.06x`) | **`3.62 ms`** | **`95.16%`** (`p=0.107`, `ECE 3.21%`) |
+
+* **FP8 (`ammie-2b` with `AMMIE_QUANT=fp8`)** is recommended for Ada/Hopper/Blackwell deployments that want lossless BF16 parity with `1.5x` speedup and `1.23 GiB` lower weight VRAM.
+* **NVFP4 QAD (`ammie-2b` with `AMMIE_QUANT=nvfp4-qad`)** is recommended for Blackwell deployments targeting maximum throughput (`2.0x+` over BF16) and minimum footprint (`1.89 GiB` on disk).
+
+---
+
+## Performance Uplift
+
+### 1. Native BF16 vs. FP8 vs. NVFP4 QAD on Blackwell RTX PRO 6000 (`sm_120`, `FastGlide` + CUDA Graphs)
+
+Measured on an idle RTX PRO 6000 Blackwell with fused quantized projections, native CUDA `scaled_fp4_quant` + `cutlass_scaled_fp4_mm` fused-alpha GEMMs, and fused FP8/NVFP4 activation-quantization epilogues (archived in [`benchmarks/results/stage7_tuned_kernels.json`](benchmarks/results/stage7_tuned_kernels.json)):
+
+| Workload | **`BF16` (`FastGlide`)** | **`FP8` (`FastGlide` + Fused Epilogues)** | **`NVFP4 QAD` (`FastGlide` + CUDA FP4 + Fused Epilogues)** | **NVFP4 QAD vs BF16** |
 | :--- | :---: | :---: | :---: | :---: |
-| **`B=1, T=256`** | `53.62 ms → 10.40 ms` | **5.16×** *(+416%)* | `42.82 ms → 5.92 ms` | **7.23×** *(+623%)* |
-| **`B=1, T=1024`** | `58.78 ms → 36.64 ms` | **1.60×** *(+60%)* | `42.97 ms → 15.76 ms` | **2.73×** *(+173%)* |
-| **`B=1, T=4096`** | `230.42 ms → 137.78 ms` | **1.67×** *(+67%)* | `84.58 ms → 60.07 ms` *(57.6 ms CG)* | **1.41×** *(+41%)* |
-| **`B=16, T=1024` (unpadded)** | `801.25 ms → 502.13 ms` *(32.6K tok/s)* | **1.60×** *(+60%)* | `330.15 ms → 236.62 ms` *(69.2K tok/s)* | **1.40×** *(+40%)* |
-| **`B=16, T∈[128..1024]` (mixed varlen)** | `796.04 ms → 290.25 ms` *(31.8K tok/s)* | **2.74×** *(+174%)* | `328.58 ms → 134.00 ms` *(68.8K tok/s)* | **2.45×** *(+145%)* |
-| **`decide_batch(16)` (E2E real requests)** | `341.67 ms → 114.74 ms` *(139.4 req/s)* | **2.98×** *(+198%)* | `117.99 ms → 54.32 ms` *(294.6 req/s)* | **2.17×** *(+117%)* |
-| **Live HTTP `/v1/systemone` (`B=1`)** | — | — | `49.0 ms → 10.9 ms` *(incl. 5 ms batch wait)* | **4.50×** *(+350%)* |
-| **Kernels / Forward** | `1,712 → 330` *(85.9% TC GEMMs, 99.9% GPU util)* | **5.2× fewer launches** | **84.4% TC GEMMs**, `16/16` parity | **0.0-pt accuracy delta** |
+| **`B=1, T=256`** | `5.51 ms` (`46.4K`) | `4.22 ms` (`60.7K`) | **`3.62 ms`** (`70.7K`) | **`1.52x`** |
+| **`B=1, T=1024`** | `16.76 ms` (`61.1K`) | `10.68 ms` (`95.9K`) | **`8.61 ms`** (`119.0K`) | **`1.95x`** |
+| **`B=1, T=4096`** | `58.18 ms` (`70.4K`) | `39.17 ms` (`104.6K`) | **`30.58 ms`** (`133.9K`) | **`1.90x`** |
+| **`B=4, T=1024`** | `55.89 ms` (`73.3K`) | `36.75 ms` (`111.5K`) | **`28.15 ms`** (`145.5K`) | **`1.99x`** |
+| **`B=8, T=1024`** | `114.72 ms` (`71.4K`) | `74.44 ms` (`110.0K`) | **`55.69 ms`** (`147.1K`) | **`2.06x`** |
+| **`B=16, T=1024`** | `233.51 ms` (`70.2K`) | `152.40 ms` (`107.5K`) | **`115.10 ms`** (`142.3K`) | **`2.03x`** |
+| **Varlen `16x` (`6,976` tok)** | `99.87 ms` (`69.8K`) | `64.81 ms` (`107.6K`) | **`49.13 ms`** (`142.0K`) | **`2.03x`** |
 
-### Full 4-Battery Accuracy Parity (`AMMiE-2B` / `GLiDE-2B-hindsight-v4`)
+### 2. Native BF16 Eager vs. `FastGlide` Uplift (Ampere `sm_86` & Blackwell `sm_120`)
 
-Verified end-to-end across ~8,500+ live HTTP `/v1/systemone` requests with **0 server errors** (archived in [`benchmarks/results/`](benchmarks/results/)):
+| Workload | Ampere RTX 3090 (`sm_86`) Eager -> FastGlide | **Ampere Uplift** | Blackwell RTX PRO 6000 (`sm_120`) Eager -> FastGlide | **Blackwell Uplift** |
+| :--- | :---: | :---: | :---: | :---: |
+| **`B=1, T=256`** | `53.62 ms -> 10.40 ms` | **5.16x** *(+416%)* | `42.82 ms -> 5.92 ms` | **7.23x** *(+623%)* |
+| **`B=1, T=1024`** | `58.78 ms -> 36.64 ms` | **1.60x** *(+60%)* | `42.97 ms -> 15.76 ms` | **2.73x** *(+173%)* |
+| **`B=1, T=4096`** | `230.42 ms -> 137.78 ms` | **1.67x** *(+67%)* | `84.58 ms -> 60.07 ms` | **1.41x** *(+41%)* |
+| **`B=16, T=1024` (unpadded)** | `801.25 ms -> 502.13 ms` *(32.6K tok/s)* | **1.60x** *(+60%)* | `330.15 ms -> 236.62 ms` *(69.2K tok/s)* | **1.40x** *(+40%)* |
+| **`B=16, T in [128..1024]` (mixed varlen)** | `796.04 ms -> 290.25 ms` *(31.8K tok/s)* | **2.74x** *(+174%)* | `328.58 ms -> 134.00 ms` *(68.8K tok/s)* | **2.45x** *(+145%)* |
+| **`decide_batch(16)` (E2E real requests)** | `341.67 ms -> 114.74 ms` *(139.4 req/s)* | **2.98x** *(+198%)* | `117.99 ms -> 54.32 ms` *(294.6 req/s)* | **2.17x** *(+117%)* |
 
-| Battery / Metric | Native Eager BF16 | **AMMiE-2B Engine (`FastGlide`)** | Delta |
+### 3. Official 5-Battery Benchmark Parity (`AMMiE-2B` BF16 vs. FP8 vs. NVFP4 QAD)
+
+| Battery / Benchmark | **`BF16`** | **`FP8`** | **`NVFP4 QAD`** |
 | :--- | :---: | :---: | :---: |
-| **Battery 1 — Hindsight 7-Column Mean** | `95.1` | **`95.1`** | **0.0** |
-| **Battery 1 — Overall 8-Column Mean** *(w/ DI 5-task probe)* | `91.9` | **`91.9`** | **0.0** |
-| &emsp;LoCoMo (200 Qs, R@10) / LongMemEval (40 Qs, R@10) | `96.0` / `97.5` | **`96.5`** *(1.72× faster)* / **`97.5`** *(1.74× faster)* | `+0.5` / `0.0` |
-| &emsp;Wikipedia revisions / skipped / caught | `96.5 / 97.8 / 95.5` | **`96.5 / 97.8 / 95.5`** | `0.0` |
-| &emsp;Dialogue NLI / Reflect (SQuAD2+Hotpot) / DI 5-task probe | `94.2 / 88.0 / 69.7` | **`94.0 / 88.0 / 69.6`** | `−0.2 / 0.0 / −0.1` |
-| **Battery 2 — 5-Area DI 0.3 Proxy** (11 tasks, 2,200 Qs) | `73.59` | **`73.49`** *(26 s)* | `−0.10` |
-| **Battery 3 — OOD 2Wiki Refresh** (400 cases) | `92.0%` (`88.0 / 96.0`) | **`91.8%`** (`87.5 / 96.0`, *12 s*) | `−0.2` |
-| **Battery 4 — Unseen Ops Stress / Pointwise LongMemEval R@10** | `5/5` / `97.5%` *(160× sep)* | **`5/5` / `97.5%`** *(181× sep)* | **0.0** |
+| **B1: Hindsight 7-Column Mean** | **`95.8`** | **`95.4`** | **`95.0`** |
+| **B2: General Decision Index 5-Area** | **`74.78`** | `73.80` | `73.59` |
+| **B3: OOD `2WikiMultihopQA` Refresh** | **`94.5%`** | **`94.5%`** | `94.0%` |
+| **B4: Unseen Ops Stress / LongMemEval Pointwise `R@1`** | `5/5` / `77.5%` | `5/5` / `80.0%` | `5/5` / **`82.5%`** |
+| **B5: Held-Out Honcho 4-Area Mean (`Brier`)** | `96.9%` (`0.0475`) | **`97.5%`** (`0.0459`) | `96.9%` (`0.0507`) |
 
 ---
 
 ## Architecture & Engine Design
 
-`AMMiE-2B` uses a **non-causal bidirectional Qwen3.5 hybrid backbone** (18 GatedDeltaNet linear-attention layers + 6 bidirectional GQA full-attention layers, `head_dim=256`, + 255-way classification readout on each sequence's final token). Because it is a bidirectional decision encoder rather than an autoregressive text generator, this engine wraps GLiDE's native FastAPI/Uvicorn micro-batching server (`uvicorn glide.server:app`) and patches the loaded model in-place via a `.pth` autoload hook ([`fast_glide/hook.py`](fast_glide/hook.py)) when `GLIDE_FAST_KERNELS=1`:
+`AMMiE-2B` uses a **non-causal bidirectional Qwen3.5 hybrid backbone** (18 GatedDeltaNet linear-attention layers + 6 bidirectional GQA full-attention layers, `head_dim=256`, + 255-way classification readout on each sequence's final token). This engine wraps GLiDE's FastAPI/Uvicorn micro-batching server (`uvicorn glide.server:app`) via [`entrypoint.sh`](entrypoint.sh) and patches the loaded model in-place through a `.pth` autoload hook ([`fast_glide/hook.py`](fast_glide/hook.py)) when `GLIDE_FAST_KERNELS=1`:
 
-| Module | Optimizations Included (Wins 1–13) |
+| Module | Optimizations Included |
 | :--- | :--- |
-| [`fast_glide/norms.py`](fast_glide/norms.py) | **Wins 1, 7, 10:** Exact-FP32/IEEE-RTNE fused Triton `RMSNorm`, strided 4D `q_norm`/`k_norm`, `RMSNormGated`, cross-layer `residual + next input_layernorm` chain (`−24` standalone adds, `−1.6 GB` DRAM/fwd), and mathematically exact **Layer-23 last-token pruning** (`forward_last_tokens`: runs Layer 23 `q_proj`, `T_q=1` attention, `o_proj`, 6144-dim MLP, and `final_norm` on final token(s) only) |
-| [`fast_glide/gdn_conv.py`](fast_glide/gdn_conv.py) | **Wins 2, 8:** Zero-transpose native `[B, T, D]` and varlen `cu_seqlens` `causal_conv1d (k=4) + SiLU + Q/K L2Norm + contiguous Q/K/V split` (`100.0000%` bit-exact Q/K L2Norm vs FLA, `−36` `l2norm_fwd` launches/fwd) |
-| [`fast_glide/full_attn.py`](fast_glide/full_attn.py) | **Wins 3, 9:** Unpadded `FLASH_ATTENTION` SDPA dispatch, fused strided `q_norm`/`k_norm` + `partial_rope [0:64]` (`100.0000%` bit-exact, `18 → 6` launches), and fused strided `attn_out * sigmoid(gate)` |
-| [`fast_glide/fused_proj.py`](fast_glide/fused_proj.py) | **Wins 4, 8, 11, 13:** Zero-extra-VRAM pre-concatenated native BF16 weights (`in_proj_qkvzba`, `qkv_proj`, `gate_up_proj`), custom Triton **fused `gate_up + SwiGLU` GEMM epilogue** (`100.00%` bit-exact vs `cuBLAS + SwiGLU`, `−18.5 GB` DRAM/fwd, empirically tuned `sm_86` and `sm_120` tiles), fused `ab_gate_chunk_cumsum`, and direct `fla==0.5.2` forward dispatch |
-| [`fast_glide/varlen.py`](fast_glide/varlen.py) | **Wins 5, 8, 12:** Zero-pad 1D packed varlen `cu_seqlens` across conv1d, FLA GDN, 1-call `aten._flash_attention_forward` GQA, and `Glide._logits()` real-token budgeting with once-per-batch `chunk_indices` and `chunk_offsets` |
-| [`fast_glide/cudagraphs.py`](fast_glide/cudagraphs.py) | **Wins 6, 12:** Shared-pool `CUDAGraphRunner` (unpadded `(B, T)`) and `VarlenCUDAGraphRunner` (fine-bucketed `cu_seqlens` with dynamic sequence-length replay; up to `4096` tokens on Ampere, `8192` tokens on Blackwell) |
+| [`fast_glide/norms.py`](fast_glide/norms.py) | Exact-FP32/IEEE-RTNE fused Triton `RMSNorm`, strided 4D `q_norm`/`k_norm`, `RMSNormGated`, cross-layer `residual + next input_layernorm` chain, fused pre-quantized norm fast paths, and mathematically exact **Layer-23 last-token pruning** (`forward_last_tokens`) |
+| [`fast_glide/gdn_conv.py`](fast_glide/gdn_conv.py) | Zero-transpose native `[B, T, D]` and varlen `cu_seqlens` `causal_conv1d (k=4) + SiLU + Q/K L2Norm + contiguous Q/K/V split` |
+| [`fast_glide/full_attn.py`](fast_glide/full_attn.py) | Unpadded `FLASH_ATTENTION` SDPA dispatch, fused strided `q_norm`/`k_norm` + `partial_rope [0:64]`, and fused strided `attn_out * sigmoid(gate)` |
+| [`fast_glide/fused_proj.py`](fast_glide/fused_proj.py) | Zero-extra-VRAM concatenated BF16, FP8, and NVFP4 projections (`gate_up_proj`, GDN `in_proj_qkvz` + BF16 `in_proj_ba` split, Full-Attn `qkv_proj`), custom Triton BF16 fused `gate_up + SwiGLU` GEMM epilogue, fused `ab_gate_chunk_cumsum`, and direct `fla==0.5.2` dispatch |
+| [`fast_glide/quant_epilogue.py`](fast_glide/quant_epilogue.py) | Native CUDA `vllm._custom_ops.scaled_fp4_quant` + fused-alpha `cutlass_scaled_fp4_mm` runtime upgrader, plus 8 fused Triton FP8 & NVFP4 activation-quantization epilogue kernels (`RMSNorm`, `Residual+RMSNorm` with optional dual BF16 output, `SwiGLU`, `RMSNormGated`, and `StridedSigmoidGate`) |
+| [`fast_glide/varlen.py`](fast_glide/varlen.py) | Zero-pad 1D packed varlen `cu_seqlens` across conv1d, FLA GDN, `aten._flash_attention_forward`, and `Glide._logits()` real-token budgeting |
+| [`fast_glide/cudagraphs.py`](fast_glide/cudagraphs.py) | Shared-pool dense `(B, T)` and bucketed varlen `cu_seqlens` CUDA Graphs (up to `4096` tokens on Ampere, `8192` tokens on Blackwell) |
 | [`fast_glide/hook.py`](fast_glide/hook.py) | Opt-in `GLIDE_FAST_KERNELS=1` startup hook wrapping `Glide.from_pretrained` automatically via `fast_glide_autoload.pth` |
 
 ---
@@ -58,11 +81,20 @@ Verified end-to-end across ~8,500+ live HTTP `/v1/systemone` requests with **0 s
 
 ```bash
 cp .env.example .env
-# Edit .env to point MODEL_PATH at your merged AMMiE-2B / GLiDE-2B-hindsight-v4 weights
+# Set MODELS_DIR to your host folder holding AMMiE-2B, AMMiE-2B-FP8, and/or AMMiE-2B-NVFP4-QAD
+# Set AMMIE_QUANT=bf16 | fp8 | nvfp4-qad
 docker compose up -d --build
 ```
 
-Verify health and test `/v1/systemone`:
+Switch quants without editing `docker-compose.yml`:
+
+```bash
+AMMIE_QUANT=bf16 docker compose up -d
+AMMIE_QUANT=fp8 docker compose up -d
+AMMIE_QUANT=nvfp4-qad docker compose up -d
+```
+
+Verify health and active quantization:
 
 ```bash
 curl -sf http://127.0.0.1:8001/health
@@ -71,23 +103,30 @@ curl -sf http://127.0.0.1:8001/health
 ### 2. Standalone Docker Build & Run
 
 ```bash
-# Blackwell (sm_120) — default CUDA_ARCH_LIST="12.0;12.0+ptx"
-docker build -t ammie-2b-engine:cu130 .
+# Blackwell (sm_120) - default CUDA_ARCH_LIST="12.0;12.0+ptx"
+docker build -t ammie-2b:cu130 .
+
+# Ada (sm_89)
+docker build --build-arg CUDA_ARCH_LIST="8.9;8.9+ptx" -t ammie-2b:cu130 .
 
 # Ampere (sm_86)
-docker build --build-arg CUDA_ARCH_LIST="8.6;8.6+ptx" -t ammie-2b-engine:cu130 .
+docker build --build-arg CUDA_ARCH_LIST="8.6;8.6+ptx" -t ammie-2b:cu130 .
 
-docker run -d --name ammie-2b-decision --restart unless-stopped --gpus all \
+# Run container named ammie-2b with all quant paths available under /models
+docker run -d --name ammie-2b --restart unless-stopped --gpus all \
   -p 127.0.0.1:8001:8001 \
-  -v /opt/models/fastino/GLiDE-2B-hindsight-v4:/model:ro \
-  -e GLIDE_MODEL=/model \
-  -e GLIDE_MODEL_NAME=glide-2b \
+  -v /opt/models/SpaceshipCreative:/models:ro \
+  -e AMMIE_QUANT=fp8 \
+  -e AMMIE_BF16_PATH=/models/AMMiE-2B \
+  -e AMMIE_FP8_PATH=/models/AMMiE-2B-FP8 \
+  -e AMMIE_NVFP4_QAD_PATH=/models/AMMiE-2B-NVFP4-QAD \
+  -e GLIDE_MODEL_NAME=ammie-2b \
   -e GLIDE_FAST_KERNELS=1 \
   -e GLIDE_FAST_ARCH=auto \
   -e GLIDE_MAX_BATCH=16 \
   -e GLIDE_TOKEN_BUDGET=16384 \
   -e CUDA_MEMORY_FRACTION=0.10 \
-  ammie-2b-engine:cu130
+  ammie-2b:cu130
 ```
 
 ### 3. Bare-Metal Python Usage
@@ -98,13 +137,13 @@ pip install -e .
 
 ```python
 import sys
-sys.path.insert(0, "/path/to/AMMiE-2B-weights")
+sys.path.insert(0, "/path/to/AMMiE-2B-FP8")  # or AMMiE-2B / AMMiE-2B-NVFP4-QAD
 
 from glide.model import Glide
 from fast_glide import apply_fast_glide, auto_config
 
-glide = Glide.from_pretrained("/path/to/AMMiE-2B-weights", device="cuda", vision=False)
-report = apply_fast_glide(glide, auto_config())  # auto-selects sm_86 or sm_120 config
+glide = Glide.from_pretrained("/path/to/AMMiE-2B-FP8", device="cuda", vision=False)
+report = apply_fast_glide(glide, auto_config())  # auto-selects sm_86 or sm_100/120 config
 print(report)
 ```
 
@@ -113,7 +152,7 @@ print(report)
 ```bash
 HINDSIGHT_API_DECISION_MODEL_PROVIDER=hindsight
 HINDSIGHT_API_DECISION_MODEL_BASE_URL=http://<host>:8001
-HINDSIGHT_API_DECISION_MODEL_MODEL=glide-2b
+HINDSIGHT_API_DECISION_MODEL_MODEL=ammie-2b
 ```
 
 ---
@@ -122,23 +161,25 @@ HINDSIGHT_API_DECISION_MODEL_MODEL=glide-2b
 
 | Variable | Default | Description |
 | :--- | :--- | :--- |
-| `GLIDE_MODEL` | `/model` | Path to merged `AMMiE-2B` / `GLiDE-2B` checkpoint directory |
-| `GLIDE_MODEL_NAME` | `glide-2b` | Model identifier returned in `/v1/systemone` responses |
-| `GLIDE_FAST_KERNELS` | `1` | Enable (`1`) or disable (`0`) FastGlide Wins 1–13 |
-| `GLIDE_FAST_ARCH` | `auto` | `auto` (detects `sm_86` vs `sm_120`), `ampere`, or `blackwell` |
+| `AMMIE_QUANT` | `bf16` | Active quantization format: `bf16`, `fp8`, or `nvfp4-qad` |
+| `AMMIE_BF16_PATH` | `/models/AMMiE-2B` | Container path (or HF repo ID) for the BF16 checkpoint |
+| `AMMIE_FP8_PATH` | `/models/AMMiE-2B-FP8` | Container path (or HF repo ID) for the FP8 W8A8 checkpoint |
+| `AMMIE_NVFP4_QAD_PATH` | `/models/AMMiE-2B-NVFP4-QAD` | Container path (or HF repo ID) for the NVFP4 QAD checkpoint |
+| `GLIDE_MODEL` | *(resolved from `AMMIE_QUANT`)* | Optional direct checkpoint override when `AMMIE_QUANT` is unset |
+| `GLIDE_MODEL_NAME` | `ammie-2b` | Model identifier returned in `/v1/systemone` and `/health` |
+| `GLIDE_FAST_KERNELS` | `1` | Enable (`1`) or disable (`0`) `FastGlide` Triton + CUDA FP8/NVFP4 kernels |
+| `GLIDE_FAST_ARCH` | `auto` | `auto` (detects `sm_86` vs `sm_100/120`), `ampere`, or `blackwell` |
 | `GLIDE_MAX_BATCH` | `16` | Max concurrent requests per dynamic micro-batch |
 | `GLIDE_TOKEN_BUDGET` | `16384` | Max active tokens per packed varlen forward pass |
-| `CUDA_MEMORY_FRACTION` | `0.10` | Optional per-process VRAM cap (`0.10` ≈ 9.6 GiB on a 96 GiB Blackwell GPU) |
+| `CUDA_MEMORY_FRACTION` | `0.10` | Optional per-process VRAM cap (`0.10` is ~9.6 GiB on a 96 GiB Blackwell GPU) |
 
 ---
 
 ## Parity & Latency Verification
 
-Run the included verification harness against unmodified eager BF16 execution on your GPU:
-
 ```bash
 python benchmarks/verify_glide_fast.py \
-  --model-dir /path/to/AMMiE-2B-weights \
+  --model-dir /path/to/AMMiE-2B \
   --arch auto \
   --iters 5
 ```
@@ -147,6 +188,6 @@ python benchmarks/verify_glide_fast.py \
 
 ## Related Repositories & Licensing
 
-- Training pipelines, datasets, and full multi-engine Hindsight stack: [`SpaceshipCreative/hindsight-models`](https://github.com/SpaceshipCreative/hindsight-models)
+- Training pipelines, quantization scripts, datasets, and full multi-engine Hindsight stack: [`SpaceshipCreative/hindsight-models`](https://github.com/SpaceshipCreative/hindsight-models)
 - Engine code, Triton kernels, Dockerfile, and benchmark harness in this repository are **MIT licensed** (see [`LICENSE`](LICENSE)).
-- `AMMiE-2B` / `GLiDE-2B-hindsight-v4` model weights are **Built with Fastino GLiDE** and subject to the Fastino Community License.
+- `AMMiE-2B` model weights are **Built with Fastino GLiDE** and subject to the Fastino Community License.

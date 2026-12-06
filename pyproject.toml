@@ -3,9 +3,9 @@ requires = ["setuptools>=68"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "fast-glide"
-version = "0.1.0"
-description = "Custom native-BF16 Triton kernels and inference engine optimizations for AMMiE-2B / GLiDE-2B"
+name = "ammie-2b-engine"
+version = "0.2.0"
+description = "Custom Triton and CUDA inference engine for AMMiE-2B across BF16, FP8, and NVFP4 QAD"
 readme = "README.md"
 requires-python = ">=3.10"
 license = {text = "MIT"}

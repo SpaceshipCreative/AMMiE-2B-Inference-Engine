@@ -1,21 +1,25 @@
 services:
-  ammie-decision:
+  ammie-2b:
     build:
       context: .
       dockerfile: Dockerfile
       args:
         CUDA_ARCH_LIST: ${CUDA_ARCH_LIST:-12.0;12.0+ptx}
-    image: ${ENGINE_IMAGE:-ammie-2b-engine:cu130}
-    container_name: custom-glide-decision
+    image: ${AMMIE_IMAGE:-ammie-2b:cu130}
+    container_name: ammie-2b
     restart: unless-stopped
     ports:
       - "127.0.0.1:${PORT:-8001}:8001"
       - "${BIND_HOST:-127.0.0.1}:${PORT:-8001}:8001"
     volumes:
-      - ${MODEL_PATH:-/opt/models/fastino/GLiDE-2B-hindsight-v4}:/model:ro
+      - ${MODELS_DIR:-/opt/models/SpaceshipCreative}:/models:ro
     environment:
-      - GLIDE_MODEL=/model
-      - GLIDE_MODEL_NAME=${GLIDE_MODEL_NAME:-glide-2b}
+      # Active quantization: bf16 | fp8 | nvfp4-qad
+      - AMMIE_QUANT=${AMMIE_QUANT:-bf16}
+      - AMMIE_BF16_PATH=${AMMIE_BF16_PATH:-/models/AMMiE-2B}
+      - AMMIE_FP8_PATH=${AMMIE_FP8_PATH:-/models/AMMiE-2B-FP8}
+      - AMMIE_NVFP4_QAD_PATH=${AMMIE_NVFP4_QAD_PATH:-/models/AMMiE-2B-NVFP4-QAD}
+      - GLIDE_MODEL_NAME=${GLIDE_MODEL_NAME:-ammie-2b}
       - GLIDE_FAST_KERNELS=${GLIDE_FAST_KERNELS:-1}
       - GLIDE_FAST_ARCH=${GLIDE_FAST_ARCH:-auto}
       - GLIDE_MAX_BATCH=${GLIDE_MAX_BATCH:-16}
